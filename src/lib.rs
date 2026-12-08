@@ -1,240 +1,234 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-artwork: mint artwork component model.
+//! SigmaOS-artwork — desktop artwork inventory.
 //!
-//! Real implementation: artworks, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Scans wallpaper/background directories, classifies images
+//! by resolution, detects the current wallpaper via gsettings,
+//! and reports coverage (e.g. per-resolution availability).
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An image asset.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Artwork {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+    pub path: PathBuf,
+    pub kind: ArtKind,
+    pub resolution: Option<(u32, u32)>, // parsed from WxH in name if present
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtKind {
+    Wallpaper,
+    Icon,
+    Cursor,
+    Other,
 }
 
-#[derive(Debug)]
-pub enum MintArtworkError {
-    EmptyArtworkName,
-    DuplicateArtwork(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
+/// Image extensions we recognize.
+pub const IMG_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "svg", "bmp", "gif"];
 
-impl fmt::Display for MintArtworkError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyArtworkName => write!(f, "artwork name must not be empty"),
-            Self::DuplicateArtwork(id) => write!(f, "duplicate artwork {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
+/// Classify by directory context.
+pub fn classify_dir(dir: &Path) -> ArtKind {
+    let s = dir.display().to_string();
+    if s.contains("background") || s.contains("wallpaper") {
+        ArtKind::Wallpaper
+    } else if s.contains("icons") {
+        ArtKind::Icon
+    } else if s.contains("cursors") {
+        ArtKind::Cursor
+    } else {
+        ArtKind::Other
     }
 }
 
-impl std::error::Error for MintArtworkError {}
-
-pub struct MintArtwork {
-    pub name: String,
-    artworks: BTreeMap<String, Artwork>,
-    events: BTreeMap<String, Event>,
+/// Is this file an image we track?
+pub fn is_image(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| IMG_EXTS.contains(&e.to_lowercase().as_str()))
+        .unwrap_or(false)
 }
 
-impl MintArtwork {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            artworks: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_artwork(&mut self, item: Artwork) -> Result<(), MintArtworkError> {
-        if item.name.trim().is_empty() {
-            return Err(MintArtworkError::EmptyArtworkName);
-        }
-        let id = item.id.clone();
-        if self.artworks.contains_key(&id) {
-            return Err(MintArtworkError::DuplicateArtwork(id.clone()));
-        }
-        self.artworks.insert(id, item);
-        Ok(())
-    }
-
-    pub fn artwork_count(&self) -> usize {
-        self.artworks.len()
-    }
-
-    pub fn get_artwork(&self, id: &str) -> Option<&Artwork> {
-        self.artworks.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), MintArtworkError> {
-        if event.subject.trim().is_empty() {
-            return Err(MintArtworkError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn artworks(&self) -> impl Iterator<Item = &Artwork> {
-        self.artworks.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.artworks.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, MintArtworkError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(MintArtworkError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || MintArtworkError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_artwork(Artwork {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+/// Extract WxH resolution from filename (e.g. "wallpaper-1920x1080.png").
+pub fn parse_resolution(name: &str) -> Option<(u32, u32)> {
+    let bytes = name.as_bytes();
+    for i in 0..bytes.len().saturating_sub(8) {
+        if bytes[i].is_ascii_digit() {
+            // try parse "<digits>x<digits>"
+            let rest = &name[i..];
+            let mut it = rest.split('x');
+            if let (Some(w), Some(h)) = (it.next(), it.next()) {
+                let w_digits: String = w.chars().take_while(|c| c.is_ascii_digit()).collect();
+                let h_digits: String = h.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if !w_digits.is_empty()
+                    && !h_digits.is_empty()
+                    && w_digits.len() + h_digits.len() >= 7
+                {
+                    if let (Ok(w), Ok(h)) = (w_digits.parse(), h_digits.parse()) {
+                        if w >= 640 && h >= 480 {
+                            return Some((w, h));
+                        }
+                    }
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
             }
         }
-        Ok(store)
     }
+    None
+}
+
+/// Scan a directory (non-recursive) for images.
+pub fn scan_dir(dir: &Path, kind: ArtKind) -> Vec<Artwork> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        if is_image(&name) {
+            out.push(Artwork {
+                path: p,
+                kind,
+                resolution: parse_resolution(&name),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// Scan all standard artwork roots.
+pub fn scan_all() -> Vec<Artwork> {
+    let mut out = Vec::new();
+    for d in [
+        "/usr/share/backgrounds/linuxmint",
+        "/usr/share/backgrounds/linuxmint-wallpapers",
+        "/usr/share/backgrounds",
+        "/usr/share/wallpapers",
+        "/usr/share/pixmaps",
+        &format!(
+            "{}/.local/share/backgrounds",
+            std::env::var("HOME").unwrap_or_default()
+        ),
+    ] {
+        let dir = PathBuf::from(d);
+        out.extend(scan_dir(&dir, classify_dir(&dir)));
+    }
+    // dedup by path
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.dedup_by(|a, b| a.path == b.path);
+    out
+}
+
+/// Current wallpaper via gsettings (org.cinnamon.desktop.background picture-uri).
+pub fn current_wallpaper() -> Option<String> {
+    let schemas = [
+        ("org.cinnamon.desktop.background", "picture-uri"),
+        ("org.gnome.desktop.background", "picture-uri"),
+    ];
+    for (schema, key) in schemas {
+        if let Ok(o) = std::process::Command::new("gsettings")
+            .args(["get", schema, key])
+            .output()
+        {
+            if o.status.success() {
+                let v = String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .trim_matches('\'')
+                    .to_string();
+                if !v.is_empty() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolution coverage: how many distinct WxH buckets exist.
+pub fn resolution_coverage(items: &[Artwork]) -> Vec<(u32, u32, usize)> {
+    let mut m: std::collections::BTreeMap<(u32, u32), usize> = Default::default();
+    for a in items {
+        if let Some(r) = a.resolution {
+            *m.entry(r).or_insert(0) += 1;
+        }
+    }
+    m.into_iter().map(|((w, h), n)| (w, h, n)).collect()
+}
+
+/// Findings: wallpapers without resolution info, missing common sizes.
+pub fn findings(items: &[Artwork]) -> Vec<String> {
+    let mut f = Vec::new();
+    let no_res = items.iter().filter(|a| a.resolution.is_none()).count();
+    if no_res > 0 {
+        f.push(format!(
+            "{no_res} images lack WxH in filename — resolution unknown"
+        ));
+    }
+    f
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
-    fn sample_artwork(id: &str, name: &str) -> Artwork {
-        Artwork {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_res_name() {
+        assert_eq!(
+            parse_resolution("wallpaper-1920x1080.png"),
+            Some((1920, 1080))
+        );
+        assert_eq!(parse_resolution("foo-1366x768.jpg"), Some((1366, 768)));
+        assert_eq!(parse_resolution("no-res.png"), None);
+        assert_eq!(parse_resolution("tiny-100x100.png"), None);
     }
 
     #[test]
-    fn test_create() {
-        let m = MintArtwork::new("MintArtwork");
-        assert_eq!(m.name, "MintArtwork");
-        assert_eq!(m.artwork_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn image_ext() {
+        assert!(is_image("a.PNG"));
+        assert!(is_image("b.webp"));
+        assert!(!is_image("c.txt"));
+        assert!(!is_image("d"));
     }
 
     #[test]
-    fn test_add_artwork() {
-        let mut m = MintArtwork::new("MintArtwork");
-        m.add_artwork(sample_artwork("a1", "Alpha")).unwrap();
-        assert_eq!(m.artwork_count(), 1);
-        assert!(m.get_artwork("a1").is_some());
+    fn scan_temp() {
+        let d = std::env::temp_dir().join(format!("art-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("wp-1920x1080.png"), "x").unwrap();
+        fs::write(d.join("notes.txt"), "x").unwrap();
+        let v = scan_dir(&d, ArtKind::Wallpaper);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].resolution, Some((1920, 1080)));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = MintArtwork::new("MintArtwork");
-        assert!(m.add_artwork(sample_artwork("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = MintArtwork::new("MintArtwork");
-        m.add_artwork(sample_artwork("x", "One")).unwrap();
-        assert!(m.add_artwork(sample_artwork("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = MintArtwork::new("MintArtwork");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn coverage() {
+        let items = vec![
+            Artwork {
+                path: PathBuf::from("/a"),
+                kind: ArtKind::Wallpaper,
+                resolution: Some((1920, 1080)),
+            },
+            Artwork {
+                path: PathBuf::from("/b"),
+                kind: ArtKind::Wallpaper,
+                resolution: Some((1920, 1080)),
+            },
+            Artwork {
+                path: PathBuf::from("/c"),
+                kind: ArtKind::Wallpaper,
+                resolution: Some((1366, 768)),
+            },
+        ];
+        let cov = resolution_coverage(&items);
+        assert_eq!(cov.len(), 2);
+        assert_eq!(cov.iter().find(|(w, _, _)| *w == 1920).unwrap().2, 2);
+        assert_eq!(cov.iter().find(|(w, _, _)| *w == 1366).unwrap().2, 1);
     }
 }
