@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-artwork — desktop artwork inventory.
 //!
 //! Scans wallpaper/background directories, classifies images

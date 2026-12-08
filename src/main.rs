@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use sigmaos_artwork::*;
 
 fn main() {
