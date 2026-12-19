@@ -1,6 +1,6 @@
 ---
 name: sigmaos-artwork-maintenance
-description: Maintain SigmaOS-artwork (system): Mint artwork and visuals for SigmaOS
+description: "Maintain SigmaOS-artwork (system): Mint artwork and visuals for SigmaOS"
 ---
 
 # SigmaOS-artwork Maintenance & Parity Skill
