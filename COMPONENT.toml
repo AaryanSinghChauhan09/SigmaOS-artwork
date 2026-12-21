@@ -7,7 +7,7 @@ description = "Mint artwork and visuals for SigmaOS"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["SigmaOS-artwork", "sigmaos-artwork"]
 depends_on = ["SigmaOS-system"]
 
 [maturity]
