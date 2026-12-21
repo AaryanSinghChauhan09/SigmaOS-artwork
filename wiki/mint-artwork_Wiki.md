@@ -4,7 +4,7 @@ Mint artwork and visuals for SigmaOS
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `SigmaOS-artwork`, `sigmaos-artwork`
 - **Depends on:** SigmaOS-system
 - **Maturity:** Implemented
 - **Language:** rust
