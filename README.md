@@ -4,7 +4,7 @@
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~260 non-empty LOC
 - **Tests:** `tests/` present
-- **Provides:** `component`
+- **Provides:** `SigmaOS-artwork`, `sigmaos-artwork`
 - **Depends on:** `SigmaOS-system`
 
 ## Next milestone
